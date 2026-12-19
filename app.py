@@ -787,6 +787,8 @@ def get_data(tickers, start_yr):
       pr = raw["Close"]
       if isinstance(pr, pd.Series):
         pr = pr.to_frame(name=t_list[0])
+      elif isinstance(pr.columns, pd.MultiIndex):
+        pr.columns = pr.columns.get_level_values(0)
       if has_non_crypto:
         pr = pr[pr.index.dayofweek < 5]
       pr = pr.ffill(limit=5).dropna(how="any")
@@ -858,19 +860,27 @@ def run_bt(prices, stype, assets_tuple, reb_freq="Monthly", cash_rate_pa=4.2):
   sig_w = target_w.shift(1).fillna(0.0).loc[Valid]
   valid_rets = rets.loc[Valid]
 
-  freq_map = {
-      "Weekly": "W-FRI",
-      "Monthly": "ME",
-      "Quarterly": "QE",
-      "6 Months": "2QE",
-      "Yearly": "YE",
-      "3 Years": "3YE",
-  }
-  pd_freq = freq_map.get(reb_freq, None)
-  if pd_freq and stype != "vol_time":
-    reb_dates = set(sig_w.resample(pd_freq).last().index)
-  else:
+  # Version-safe rebalance date finder (works across all pandas 1.x / 2.x / 3.x)
+  if stype == "vol_time" or reb_freq in ("Daily", "Intraday"):
     reb_dates = set(Valid)
+  else:
+    idx_s = pd.Series(Valid, index=Valid)
+    if reb_freq == "Weekly":
+      iso = Valid.isocalendar()
+      grp = iso.year.astype(str).values + "-" + iso.week.astype(str).values
+      reb_dates = set(idx_s.groupby(grp).last().tolist())
+    elif reb_freq == "Quarterly":
+      reb_dates = set(idx_s.groupby([Valid.year, Valid.quarter]).last().tolist())
+    elif reb_freq == "6 Months":
+      half = (Valid.month - 1) // 6
+      reb_dates = set(idx_s.groupby([Valid.year, half]).last().tolist())
+    elif reb_freq == "Yearly":
+      reb_dates = set(idx_s.groupby(Valid.year).last().tolist())
+    elif reb_freq == "3 Years":
+      yr3 = (Valid.year - Valid.year[0]) // 3
+      reb_dates = set(idx_s.groupby(yr3).last().tolist())
+    else:
+      reb_dates = set(idx_s.groupby([Valid.year, Valid.month]).last().tolist())
 
   daily_cash = (1.0 + cash_rate_pa / 100.0) ** (1.0 / 252.0) - 1.0
 
